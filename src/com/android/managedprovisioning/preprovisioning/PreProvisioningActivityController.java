@@ -33,10 +33,12 @@ import static android.app.admin.DevicePolicyManager.EXTRA_PROVISIONING_SENSORS_P
 import static android.app.admin.DevicePolicyManager.EXTRA_PROVISIONING_SERIAL_NUMBER;
 import static android.app.admin.DevicePolicyManager.EXTRA_PROVISIONING_SKIP_EDUCATION_SCREENS;
 import static android.app.admin.DevicePolicyManager.EXTRA_PROVISIONING_SKIP_ENCRYPTION;
+import static android.app.admin.DevicePolicyManager.EXTRA_PROVISIONING_SUPPORTED_MODES;
 import static android.app.admin.DevicePolicyManager.EXTRA_PROVISIONING_TIME_ZONE;
 import static android.app.admin.DevicePolicyManager.EXTRA_PROVISIONING_TRIGGER;
 import static android.app.admin.DevicePolicyManager.FLAG_SUPPORTED_MODES_DEVICE_OWNER;
 import static android.app.admin.DevicePolicyManager.FLAG_SUPPORTED_MODES_ORGANIZATION_OWNED;
+import static android.app.admin.DevicePolicyManager.FLAG_SUPPORTED_MODES_PERSONALLY_OWNED;
 import static android.app.admin.DevicePolicyManager.PROVISIONING_MODE_MANAGED_PROFILE_ON_PERSONAL_DEVICE;
 import static android.app.admin.DevicePolicyManager.PROVISIONING_TRIGGER_NFC;
 import static android.app.admin.DevicePolicyManager.PROVISIONING_TRIGGER_QR_CODE;
@@ -69,6 +71,7 @@ import android.app.admin.DevicePolicyManager;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.os.Build;
@@ -78,6 +81,7 @@ import android.os.SystemClock;
 import android.os.UserManager;
 import android.service.persistentdata.PersistentDataBlockManager;
 import android.telephony.TelephonyManager;
+import android.ext.PackageId;
 import android.text.TextUtils;
 
 import androidx.activity.ComponentActivity;
@@ -984,6 +988,8 @@ public class PreProvisioningActivityController {
         // Otherwise, verify that the calling app is trying to set itself as Device/ProfileOwner
         if (ACTION_RESUME_PROVISIONING.equals(intent.getAction())) {
             return verifyActivityAlias(intent, "PreProvisioningActivityAfterEncryption");
+        } else if (isViaSandboxedGmsAlias(intent)) {
+            return verifySandboxedGmsCaller(intent, callingPackage);
         } else if (ACTION_PROVISION_MANAGED_DEVICE_FROM_TRUSTED_SOURCE.equals(intent.getAction())
                 || ACTION_PROVISION_FINANCED_DEVICE.equals(intent.getAction())) {
             return verifyTrustedSource(callingPackage)
@@ -991,6 +997,59 @@ public class PreProvisioningActivityController {
         } else {
             return verifyCaller(callingPackage);
         }
+    }
+
+    private static final String VIA_SANDBOXED_GMS_ALIAS = "PreProvisioningActivityViaSandboxedGms";
+
+    private static boolean isViaSandboxedGmsAlias(Intent intent) {
+        ComponentName cn = intent.getComponent();
+        return cn != null && cn.getClassName() != null
+                && cn.getClassName().endsWith(VIA_SANDBOXED_GMS_ALIAS);
+    }
+
+    /**
+     * GrapheneOS: sandboxed Google Play services can't hold DISPATCH_PROVISIONING_MESSAGE, which
+     * guards the trusted source entry point that it uses when a work account is added after
+     * setup. This entry point is accepted only when all of the following hold, which limits it to
+     * what any app can already do for itself via ACTION_PROVISION_MANAGED_PROFILE:
+     * <ul>
+     *     <li>the caller is signature-verified Play services,</li>
+     *     <li>the device is already provisioned, so device owner provisioning can't happen,</li>
+     *     <li>only a work profile on a personally owned device is requested.</li>
+     * </ul>
+     * The user still has to go through the regular consent screens.
+     */
+    private boolean verifySandboxedGmsCaller(Intent intent, String callingPackage) {
+        if (!ACTION_PROVISION_MANAGED_DEVICE_FROM_TRUSTED_SOURCE.equals(intent.getAction())) {
+            ProvisionLogger.loge("Unexpected action via sandboxed GMS alias: " + intent.getAction());
+            return false;
+        }
+        if (!PackageId.GMS_CORE_NAME.equals(callingPackage)) {
+            ProvisionLogger.loge("Unexpected caller via sandboxed GMS alias: " + callingPackage);
+            return false;
+        }
+        try {
+            ApplicationInfo ai = mPackageManager.getApplicationInfo(callingPackage, 0);
+            // PackageId is assigned by the OS only after verifying the package signature
+            if (ai.ext().getPackageId() != PackageId.GMS_CORE) {
+                ProvisionLogger.loge("Play services signature check failed");
+                return false;
+            }
+        } catch (PackageManager.NameNotFoundException e) {
+            ProvisionLogger.loge("Calling package not found: " + callingPackage, e);
+            return false;
+        }
+        if (!mSettingsFacade.isDeviceProvisioned(mContext)) {
+            ProvisionLogger.loge("Sandboxed GMS provisioning is only allowed after setup");
+            return false;
+        }
+        int supportedModes = intent.getIntExtra(EXTRA_PROVISIONING_SUPPORTED_MODES, 0);
+        if (supportedModes != FLAG_SUPPORTED_MODES_PERSONALLY_OWNED) {
+            ProvisionLogger.loge("Sandboxed GMS may only request a personally owned work profile,"
+                    + " requested supported modes: " + supportedModes);
+            return false;
+        }
+        return true;
     }
 
     private boolean verifyTrustedSource(String callingPackage) {

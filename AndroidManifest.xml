@@ -175,6 +175,16 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity-alias>
+        <!--
+            GrapheneOS: entry for sandboxed (unprivileged) Google Play services, which can't hold
+            DISPATCH_PROVISIONING_MESSAGE. It's used by the "add work account" flow after setup.
+            Only explicit intents can reach it. PreProvisioningActivityController only accepts
+            the signature-verified Play services caller, after setup, and for a work profile.
+        -->
+        <activity-alias
+            android:name=".PreProvisioningActivityViaSandboxedGms"
+            android:exported="true"
+            android:targetActivity=".preprovisioning.PreProvisioningActivity" />
         <!-- Entry to resume encryption after reboot. -->
         <activity-alias
             android:name=".PreProvisioningActivityAfterEncryption"
